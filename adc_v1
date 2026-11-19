@@ -1,0 +1,90 @@
+
+#include "pico/stdlib.h"
+#include "hardware/adc.h"
+#include <stdio.h>
+
+#define HALL_X_PIN 40
+#define HALL_Y_PIN 41
+#define FILTER_ALPHA 0.35f
+#define SAMPLE_INTERVAL_MS 5
+
+// Configurable sensor output range (volts)
+#define SENSOR_MIN_V 1.8f
+#define SENSOR_MAX_V 2.3f
+
+// ADC configuration
+#define ADC_VREF 3.3f
+#define ADC_MAX 4095.0f
+
+// Set to 2.0 if using a 1:2 voltage divider.
+// Set to 1.0 if no divider is used.
+#define DIVIDER_RATIO 2.0f
+float x_filtered = 0.0f;
+float y_filtered = 0.0f;
+
+uint32_t x_sum = 0;
+uint32_t y_sum = 0;
+
+
+float read_voltage(uint channel) {
+    adc_select_input(channel);
+
+    // Discard first reading after switching channels
+    (void)adc_read();
+
+    uint16_t raw = adc_read();
+
+    return ((float)raw / 4095.0f)
+           * ADC_VREF * DIVIDER_RATIO;
+}
+
+// Convert ADC count to actual sensor output voltage
+float adc_to_voltage(float adc_value) {
+    return adc_value * ADC_VREF / ADC_MAX
+           * DIVIDER_RATIO;
+}
+
+// Convert voltage to normalized percentage (0-100)
+float normalize_voltage(float voltage) {
+    float normalized =
+        (voltage - SENSOR_MIN_V) /
+        (SENSOR_MAX_V - SENSOR_MIN_V);
+
+    if (normalized < 0.0f)
+        normalized = 0.0f;
+
+    if (normalized > 1.0f)
+        normalized = 1.0f;
+
+    return normalized * 100.0f;
+}
+
+// Read one ADC channel
+uint16_t read_sensor(uint channel) {
+    adc_select_input(channel);
+    return adc_read();
+}
+
+int main(void) {
+    stdio_init_all();
+
+    adc_init();
+    adc_gpio_init(HALL_X_PIN);
+    adc_gpio_init(HALL_Y_PIN);
+
+    x_filtered = read_voltage(0);
+    y_filtered = read_voltage(1);
+
+    while (true) {
+    float x = read_voltage(0);
+    float y = read_voltage(1);
+
+    x_filtered += FILTER_ALPHA * (x - x_filtered);
+    y_filtered += FILTER_ALPHA * (y - y_filtered);
+
+    printf("X: %.4f V | Y: %.4f V\n",
+           x_filtered, y_filtered);
+
+    sleep_ms(SAMPLE_INTERVAL_MS);
+    }
+}
