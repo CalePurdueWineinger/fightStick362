@@ -1,0 +1,273 @@
+#include <stdio.h>
+
+//////////////////////////////////////////////////////////////////////////////
+
+
+//////////////////////////////////////////////////////////////////////////////
+
+#include <stdint.h>
+#include <stddef.h>
+#include "pico/stdlib.h"
+#include "hardware/spi.h"
+
+// ILI9341 TFT display pins
+#define TFT_SPI  spi1
+#define TFT_MISO 12
+#define TFT_CS   13
+#define TFT_SCK  14
+#define TFT_MOSI 15
+#define TFT_DC   16
+#define TFT_RST  17
+
+// Buttons (left pin -> GPIO, middle pin -> GND)
+#define NUM_BUTTONS 3
+static const uint button_pins[NUM_BUTTONS] = {2,3,4};
+static const char *button_text[NUM_BUTTONS] = {
+    "BUTTON 1 PRESSED",
+    "BUTTON 2 PRESSED",
+    "BUTTON 3 PRESSED",
+};
+static const int text_y[NUM_BUTTONS] = {100, 150, 200};   // one line per button
+
+#define TEXT_SCALE 2      // each font pixel = 2x2 screen pixels
+
+// ---------- Low-level TFT ----------
+
+// Send a command and optional data to the display
+void tft_write(uint8_t command, const uint8_t *data, size_t length) {
+    gpio_put(TFT_CS, 0);
+
+    // Command mode
+    gpio_put(TFT_DC, 0);
+    spi_write_blocking(TFT_SPI, &command, 1);
+
+    // Data mode
+    if (length > 0) {
+        gpio_put(TFT_DC, 1);
+        spi_write_blocking(TFT_SPI, data, length);
+    }
+
+    gpio_put(TFT_CS, 1);
+}
+
+void tft_command(uint8_t command) {
+    tft_write(command, NULL, 0);
+}
+
+void tft_spi_init(void) {
+    // Initialize SPI1 to 10 MHz
+    spi_init(TFT_SPI, 10000000);
+
+    // SPI mode 0, 8-bit transfers, MSB first
+    spi_set_format(TFT_SPI, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+
+    gpio_set_function(TFT_SCK, GPIO_FUNC_SPI);
+    gpio_set_function(TFT_MOSI, GPIO_FUNC_SPI);
+
+    // Control pins
+    gpio_init(TFT_CS);
+    gpio_init(TFT_DC);
+    gpio_init(TFT_RST);
+
+    gpio_set_dir(TFT_CS, GPIO_OUT);
+    gpio_set_dir(TFT_DC, GPIO_OUT);
+    gpio_set_dir(TFT_RST, GPIO_OUT);
+
+    gpio_put(TFT_CS, 1);
+    gpio_put(TFT_DC, 1);
+    gpio_put(TFT_RST, 1);
+
+    // Hardware reset
+    sleep_ms(10);
+    gpio_put(TFT_RST, 0);
+    sleep_ms(20);
+    gpio_put(TFT_RST, 1);
+    sleep_ms(150);
+}
+
+void tft_init(void) {
+    tft_spi_init();
+
+    // Software reset
+    tft_command(0x01);
+    sleep_ms(150);
+
+    // Power and timing configuration
+    tft_write(0xEF, (uint8_t[]){0x03, 0x80, 0x02}, 3);
+    tft_write(0xCF, (uint8_t[]){0x00, 0xC1, 0x30}, 3);
+    tft_write(0xED, (uint8_t[]){0x64, 0x03, 0x12, 0x81}, 4);
+    tft_write(0xE8, (uint8_t[]){0x85, 0x00, 0x78}, 3);
+    tft_write(0xCB, (uint8_t[]){0x39, 0x2C, 0x00, 0x34, 0x02}, 5);
+    tft_write(0xF7, (uint8_t[]){0x20}, 1);
+    tft_write(0xEA, (uint8_t[]){0x00, 0x00}, 2);
+
+    // Power control
+    tft_write(0xC0, (uint8_t[]){0x23}, 1);
+    tft_write(0xC1, (uint8_t[]){0x10}, 1);
+
+    // VCOM control
+    tft_write(0xC5, (uint8_t[]){0x3E, 0x28}, 2);
+    tft_write(0xC7, (uint8_t[]){0x86}, 1);
+
+    // Memory access control - portrait
+    tft_write(0x36, (uint8_t[]){0x48}, 1);
+
+    // RGB565, 16 bits per pixel
+    tft_write(0x3A, (uint8_t[]){0x55}, 1);
+
+    // Frame rate control
+    tft_write(0xB1, (uint8_t[]){0x00, 0x18}, 2);
+
+    // Display function control
+    tft_write(0xB6, (uint8_t[]){0x08, 0x82, 0x27}, 3);
+
+    // Gamma configuration
+    tft_write(0xF2, (uint8_t[]){0x00}, 1);
+    tft_write(0x26, (uint8_t[]){0x01}, 1);
+
+    tft_write(0xE0, (uint8_t[]){
+        0x0F, 0x31, 0x2B, 0x0C, 0x0E,
+        0x08, 0x4E, 0xF1, 0x37, 0x07,
+        0x10, 0x03, 0x0E, 0x09, 0x00
+    }, 15);
+
+    tft_write(0xE1, (uint8_t[]){
+        0x00, 0x0E, 0x14, 0x03, 0x11,
+        0x07, 0x31, 0xC1, 0x48, 0x08,
+        0x0F, 0x0C, 0x31, 0x36, 0x0F
+    }, 15);
+
+    // Exit sleep mode
+    tft_command(0x11);
+    sleep_ms(120);
+
+    // Turn display on
+    tft_command(0x29);
+    sleep_ms(20);
+}
+
+// ---------- Drawing ----------
+
+// Draw a filled rectangle using RGB565
+void tft_fill_rect(int x, int y, int w, int h, uint16_t color) {
+    uint8_t cols[] = {
+        x >> 8, x & 0xFF,
+        (x + w - 1) >> 8, (x + w - 1) & 0xFF
+    };
+    uint8_t rows[] = {
+        y >> 8, y & 0xFF,
+        (y + h - 1) >> 8, (y + h - 1) & 0xFF
+    };
+
+    tft_write(0x2A, cols, 4);
+    tft_write(0x2B, rows, 4);
+
+    uint8_t cmd = 0x2C;
+    gpio_put(TFT_CS, 0);
+    gpio_put(TFT_DC, 0);
+    spi_write_blocking(TFT_SPI, &cmd, 1);
+    gpio_put(TFT_DC, 1);
+
+    uint8_t pixels[256];
+    for (int i = 0; i < 256; i += 2) {
+        pixels[i] = color >> 8;
+        pixels[i + 1] = color & 0xFF;
+    }
+
+    int remaining = w * h;
+    while (remaining > 0) {
+        int count = remaining > 128 ? 128 : remaining;
+        spi_write_blocking(TFT_SPI, pixels, count * 2);
+        remaining -= count;
+    }
+
+    gpio_put(TFT_CS, 1);
+}
+
+// Fill the whole 240x320 screen
+void tft_fill(uint16_t color) {
+    tft_fill_rect(0, 0, 240, 320, color);
+}
+
+// ---------- Minimal 5x7 font (only the characters we need) ----------
+// Each glyph = 7 rows, 5 bits per row, bit 4 = leftmost pixel
+static const uint8_t *glyph(char c) {
+    static const uint8_t B[7]     = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+    static const uint8_t D[7]     = {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E};
+    static const uint8_t E[7]     = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+    static const uint8_t N[7]     = {0x11,0x19,0x19,0x15,0x13,0x13,0x11};
+    static const uint8_t O[7]     = {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const uint8_t P[7]     = {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+    static const uint8_t R[7]     = {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+    static const uint8_t S[7]     = {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+    static const uint8_t T[7]     = {0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+    static const uint8_t U[7]     = {0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const uint8_t ONE[7]   = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+    static const uint8_t TWO[7]   = {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F};
+    static const uint8_t THREE[7] = {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E};
+
+    switch (c) {
+        case 'B': return B; case 'D': return D; case 'E': return E;
+        case 'N': return N; case 'O': return O; case 'P': return P;
+        case 'R': return R; case 'S': return S; case 'T': return T;
+        case 'U': return U;
+        case '1': return ONE;
+        case '2': return TWO;
+        case '3': return THREE;
+        default:  return NULL;   // space or unknown = blank
+    }
+}
+
+// Draw one character at (x, y); each font pixel becomes an s x s square
+void tft_char(int x, int y, char c, uint16_t color, int s) {
+    const uint8_t *g = glyph(c);
+    if (!g) return;
+    for (int row = 0; row < 7; row++)
+        for (int col = 0; col < 5; col++)
+            if (g[row] & (0x10 >> col))
+                tft_fill_rect(x + col * s, y + row * s, s, s, color);
+}
+
+// Draw a string centred horizontally on the 240-px-wide screen
+void tft_text_centered(int y, const char *str, uint16_t color, int s) {
+    int len = 0;
+    while (str[len]) len++;
+    int width = len * 6 * s - s;          // 5 px glyph + 1 px gap
+    int x = (240 - width) / 2;
+    for (int i = 0; i < len; i++)
+        tft_char(x + i * 6 * s, y, str[i], color, s);
+}
+
+// ---------- Main ----------
+
+int main(void) {
+    stdio_init_all();
+    tft_init();
+
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        gpio_init(button_pins[i]);
+        gpio_set_dir(button_pins[i], GPIO_IN);
+        gpio_pull_up(button_pins[i]);
+    }
+
+    tft_fill(0x0000);   // black screen
+
+    bool was_pressed[NUM_BUTTONS] = {false};
+    int text_h = 7 * TEXT_SCALE;
+
+    while (true) {
+        for (int i = 0; i < NUM_BUTTONS; i++) {
+            bool pressed = !gpio_get(button_pins[i]);   // pull-up: 0 = pressed
+
+            if (pressed != was_pressed[i]) {
+                tft_fill_rect(0, text_y[i], 240, text_h, 0x0000);   // clear this line
+
+                if (pressed)
+                    tft_text_centered(text_y[i], button_text[i], 0x07E0, TEXT_SCALE);
+
+                was_pressed[i] = pressed;
+            }
+        }
+        sleep_ms(10);   // debounce
+    }
+}
