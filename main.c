@@ -1,7 +1,3 @@
-// Fighting controller TFT history. Joystick source: teammate main(2).c.
-// The original ADC readings, calibration, thresholds, and direction order remain verbatim.
-// TFT based on teammate TFT-Button-Integration.txt; display only shows recent inputs.
-
 #include <stdio.h>
 #include <stdint.h>
 #include "pico/stdlib.h"
@@ -94,10 +90,7 @@ void update_sensor(HallSensor *sensor,
         sensor->max_voltage = voltage;
 }
 
-
-// ----- TFT driver and event history (added; Hall sensor logic below unchanged) -----
-
-// TFT display uses the same ECE 362 SPI1 connections as the previous project.
+// TFT display connections
 #define TFT_SPI  spi1
 #define TFT_MISO 12  // Not needed for writing to display
 #define TFT_CS   13
@@ -106,13 +99,12 @@ void update_sensor(HallSensor *sensor,
 #define TFT_DC   16
 #define TFT_RST  17
 
-// Eight buttons, wired from GPIO to GND; active low with internal pull-ups.
-// Keep GP2, GP3 and GP4 from the existing button test; GP5-GP9 are new.
+//Eight buttons, wired from GPIO to GND; active low with internal pull-ups.
+//Buttons from GPIO2-8
 #define NUM_BUTTONS 8
 static const uint button_pins[NUM_BUTTONS] = {2, 3, 4, 5, 6, 7, 8, 9};
 
-// ---------- Low-level TFT ----------
-
+//TFT Init
 // Send a command and optional data to the display
 void tft_write(uint8_t command, const uint8_t *data, size_t length) {
     gpio_put(TFT_CS, 0);
@@ -226,7 +218,7 @@ void tft_init(void) {
     sleep_ms(20);
 }
 
-// ---------- Drawing ----------
+//Drawing 
 
 // Draw a filled rectangle using RGB565
 void tft_fill_rect(int x, int y, int w, int h, uint16_t color) {
@@ -269,9 +261,8 @@ void tft_fill(uint16_t color) {
     tft_fill_rect(0, 0, 320, 240, color);
 }
 
-// ---------- Large, single-row input history (landscape, 320x240) ----------
+// Large, single-row input history (landscape, 320x240) 
 // Eight slots remain across the 320-pixel-wide display.
-// Each slot is taller so the symbols are much easier to see.
 #define HISTORY_SLOTS 8
 #define SLOT_W 40
 #define SLOT_H 140
@@ -330,7 +321,6 @@ static void tile_thick_line(int x0, int y0, int x1, int y1,
     }
 }
 
-// Integer triangle filler for big, solid arrowheads.
 static int tile_edge(int ax, int ay, int bx, int by, int x, int y) {
     return (x - ax) * (by - ay) - (y - ay) * (bx - ax);
 }
@@ -349,7 +339,6 @@ static void tile_triangle(int ax, int ay, int bx, int by,
     }
 }
 
-// Clock-face direction codes are EXACTLY the teammate's position values.
 // 12=up, 2=up-right, 3=right, 5=down-right, 6=down,
 // 7=down-left, 9=left, 11=up-left; 0=neutral; -1=unknown.
 static bool direction_vector(int position, int *dx, int *dy) {
@@ -366,8 +355,7 @@ static bool direction_vector(int position, int *dx, int *dy) {
     }
 }
 
-// Draw a balanced WHITE arrow into the tile.
-// Vertical and diagonal arrows are shorter to match the left/right arrows.
+// Draw direction arrows
 static void tile_arrow(int position) {
     int dx, dy;
     if (!direction_vector(position, &dx, &dy)) return;
@@ -380,7 +368,6 @@ static void tile_arrow(int position) {
     const int tip_y = cy + dy * run_y;
     const int tail_x = cx - dx * run_x;
     const int tail_y = cy - dy * run_y;
-    // Keep arrowheads in proportion with the shorter shaft.
     const int base_x = tip_x - dx * (dx ? 11 : 0);
     const int base_y = tip_y - dy * (dy ? 14 : 0);
     int side_x = -dy * 8;
@@ -395,7 +382,7 @@ static void tile_arrow(int position) {
                   TFT_WHITE);
 }
 
-// Filled WHITE star for one transition into neutral.
+// Filled star for neutral.
 static void tile_star(void) {
     static const int8_t star_x[10] =
         { 0,  4, 14,  7,  9,  0, -9, -7, -14, -4 };
@@ -566,7 +553,7 @@ static void history_draw_slot(int slot, const HistoryEvent *event) {
 }
 
 static void history_redraw(void) {
-    // Oldest on left, newest on right. No "currently pressed" highlights.
+    // Oldest on left, newest on right. 
     for (int i = 0; i < HISTORY_SLOTS; ++i)
         history_draw_slot(i, i < event_count ? &events[i] : NULL);
 }
@@ -598,9 +585,9 @@ static void input_history_init(void) {
     history_redraw();
 }
 
-// The original joystick code computes 'position'; this only reads it.
+// reads joystick position
 static void input_history_poll(int position) {
-    // Log a neutral star once on ENTERING neutral, not continuously.
+    // Log a neutral star once on neutral
     if (position != -1 && position != previous_position) {
         if (position == 0) {
             history_append(EVENT_NEUTRAL, 0);
@@ -612,7 +599,7 @@ static void input_history_poll(int position) {
         previous_position = position;
     }
 
-    // Record only new button presses, never repeats while a button is held.
+    // Record only new button presses
     for (int i = 0; i < NUM_BUTTONS; ++i) {
         bool pressed = !gpio_get(button_pins[i]);
         if (pressed && !previous_button_down[i])
@@ -625,7 +612,6 @@ static void input_history_poll(int position) {
 int main(void) {
     stdio_init_all();
 
-    // Added TFT setup; joystick setup/calibration below is unchanged.
     tft_init();
     input_history_init();
 
@@ -735,7 +721,6 @@ int main(void) {
            
         );
 
-        // Added display event logger; does not modify the computed position.
         input_history_poll(position);
 
         sleep_ms(UPDATE_INTERVAL_MS);
